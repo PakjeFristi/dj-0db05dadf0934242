@@ -4,6 +4,8 @@ import { loadState, saveState, uid, addToCrate, follow, unfollow, newFromFollowe
 import { puzzleFor, guess, visibleClues, shareText, dateKey, MAX_GUESSES } from './core/game.js';
 import * as libdb from './core/libdb.js';
 import { keyFromUrl, loadRemoteLibrary } from './core/remote-lib.js';
+import { identifyClip, listenAndMatch, Agreement, LOOKS, WINDOW } from './core/identify.js';
+import { fetchSetInfo } from './core/setinfo.js';
 
 const state = loadState(localStorage);
 const save = () => saveState(localStorage, state);
@@ -100,17 +102,49 @@ async function importIndex(file) {
   render();
 }
 
-// Match against the DJ library from the link and the songs added on this phone; best score wins.
-function matchAll(fp) {
-  const found = [remote.index && remote.index.match(fp), index.size ? index.match(fp) : null].filter(Boolean);
-  return found.sort((a, b) => b.confidence - a.confidence)[0] || null;
-}
+// Match against the DJ library from the link and the songs added or labelled on this phone; best score wins.
+const matchers = () => [remote.index && ((fp, o) => remote.index.match(fp, o)), index.size && ((fp, o) => index.match(fp, o))].filter(Boolean);
 const librarySize = () => (remote.index ? remote.songs : 0) + index.tracks.filter(Boolean).length;
+const NOT_FOUND = 'Not in your library. Try the finders below, or tell 54VoMusic what it is.';
 
-function identify(samples, rate) {
+// A whole recording file: look at it the same way the mic does (several moments that must agree).
+async function identifyFile(samples, rate) {
   if (!librarySize()) return { error: remote.key && remote.status ? remote.status : 'Your library is empty. Add your tracks below first.' };
-  const m = matchAll(fingerprint(samples, rate));
-  return m || { error: 'No match. Hold the phone closer to the speaker, or this song is not in your library.' };
+  const dur = samples.length / rate;
+  const looks = LOOKS.filter((a) => a <= dur + 0.5); if (!looks.length) looks.push(dur);
+  let cur = 0;
+  const r = await listenAndMatch(matchers(), (sec) => samples.subarray(Math.floor(Math.max(0, cur - sec) * rate), Math.floor(Math.min(dur, cur) * rate)), rate, { looks, wait: async (at) => { cur = at; return true; } });
+  const clip = samples.subarray(Math.max(0, samples.length - WINDOW * rate));
+  return r && r.sure ? { ...r, clip, rate } : { error: NOT_FOUND, notFound: true, clip, rate };
+}
+
+// Teach 54VoMusic a song from a clip you heard (calibrates for this room, mic and pitch): stored on this phone.
+async function labelClip(clip, rate, artist, title) {
+  const fp = fingerprint(clip, rate);
+  const meta = { id: uid(), artist: artist || 'Unknown', title: title || 'Unknown', file: 'labelled clip', duration: fp.duration, labelled: Date.now() };
+  const rec = { ...meta, hashes: fp.hashes, times: fp.times };
+  await libdb.putTrack(rec).catch(() => {});
+  index.add(meta, fp); libTracks.push(rec);
+  return meta;
+}
+
+// Clip -> WAV (16 kHz mono) so it can be shared to ask "ID?"
+function clipToWav(clip, rate, outRate = 16000) {
+  const n = Math.floor(clip.length * outRate / rate), b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+  const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, outRate, true); v.setUint32(28, outRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  let pk = 1e-9; for (const x of clip) pk = Math.max(pk, Math.abs(x));
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, clip[Math.floor(i * rate / outRate)] / pk * 0.9)) * 32767, true);
+  return new Blob([b], { type: 'audio/wav' });
+}
+async function shareClip() {
+  const r = ui.result; if (!r || !r.clip) return;
+  const file = new File([clipToWav(r.clip, r.rate)], '54vomusic-id.wav', { type: 'audio/wav' });
+  const text = `ID? Heard this${ui.where ? ' at ' + ui.where : ''}. Anyone know the track?`;
+  try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 1000);
+  toast('Clip saved. Post it with "ID?"');
 }
 
 // Live capture of raw PCM from the mic.
@@ -144,15 +178,19 @@ async function startCapture(onChunk) {
 }
 
 async function listen() {
-  if (ui.listening) return;
+  if (ui.listening) { ui.listening = false; return; } // second tap stops
+  if (!librarySize()) { ui.result = { error: remote.key && remote.status ? remote.status : 'Your library is empty. Add your tracks below first.' }; render(); return; }
   ui.listening = true; ui.result = null; ui.status = 'Listening...'; render();
   let cap;
+  const max = LOOKS[LOOKS.length - 1];
   try {
-    const secs = state.settings.listenSec;
-    cap = await startCapture((s) => { const el = $('#listen-status'); if (el) el.textContent = `Listening... ${Math.min(secs, Math.floor(s))}/${secs}s`; });
-    await new Promise((r) => { const iv = setInterval(() => { if (cap.seconds() >= secs) { clearInterval(iv); r(); } }, 100); });
+    cap = await startCapture((s) => { const el = $('#listen-status'); if (el) el.textContent = `Listening... ${Math.min(max, Math.floor(s))}s (tap to stop)`; });
+    const r = await listenAndMatch(matchers(), (sec) => cap.lastSamples(sec), cap.rate, {
+      wait: (at) => new Promise((res) => { const iv = setInterval(() => { if (!ui.listening) { clearInterval(iv); res(false); } else if (cap.seconds() >= at) { clearInterval(iv); res(true); } }, 100); }),
+    });
+    const clip = cap.lastSamples(WINDOW), rate = cap.rate;
     cap.stop();
-    ui.result = identify(cap.lastSamples(secs), cap.rate);
+    ui.result = r && r.sure ? { ...r, clip, rate } : { error: NOT_FOUND, notFound: true, clip, rate };
     ui.status = '';
   } catch (e) {
     if (cap) cap.stop();
@@ -176,19 +214,23 @@ async function toggleRecordSet() {
   }
   try {
     const cap = await startCapture();
-    const rec = { cap, matches: [], iv: null };
+    const rec = { cap, matches: [], iv: null, agree: new Agreement(), busy: false };
     const { listenSec, chunkSec } = state.settings;
     let next = listenSec;
     rec.iv = setInterval(() => {
       const s = cap.seconds();
       const el = $('#rec-status');
       if (el) el.textContent = `Recording ${formatTime(s)}, ${new Set(rec.matches.filter((m) => m.track).map((m) => m.track.id)).size} tracks found`;
-      if (s >= next) {
+      if (s >= next && !rec.busy) {
         next = s + chunkSec;
-        const r = librarySize() ? matchAll(fingerprint(cap.lastSamples(listenSec), cap.rate)) : null;
-        // window started listenSec ago, so the track began at (s - listenSec - offset)
-        rec.matches.push({ atSec: s, track: r ? r.track : null, offsetSec: r ? r.offsetSec + listenSec : 0 });
-        cap.trim(listenSec + 2);
+        rec.busy = true;
+        const win = Math.min(WINDOW, listenSec || WINDOW);
+        (librarySize() ? identifyClip(matchers(), cap.lastSamples(win), cap.rate) : Promise.resolve(null)).then((r0) => {
+          const r = rec.agree.add(r0, s);
+          // window started `win` ago, so the track began at (s - win - offset)
+          rec.matches.push({ atSec: s, track: r ? r.track : null, offsetSec: r ? r.offsetSec + win : 0 });
+          cap.trim(WINDOW + 2); rec.busy = false;
+        });
       }
     }, 500);
     ui.recording = rec; render();
@@ -209,26 +251,45 @@ const getSet = (id) => state.sets.find((s) => s.id === id);
 function viewId() {
   const r = ui.result;
   let res = '';
-  if (r && r.error) res = `<div class="card warn" id="result">${esc(r.error)}</div>`;
+  const finders = () => {
+    const w = ui.where ? encodeURIComponent(ui.where) : '';
+    return `<div class="finders">
+      <form class="row" data-form="label" id="label-form"><input name="artist" id="label-artist" placeholder="Artist (if you know it)" autocomplete="off"><input name="title" id="label-title" placeholder="Title" autocomplete="off"><button>I know this one</button></form>
+      <div class="muted small">Teaches 54VoMusic this song from your clip, so it finds it next time. Only on this phone.</div>
+      <h3>Find it elsewhere (free)</h3>
+      <ul class="list links">
+        <li><a href="https://www.google.com/search?q=what+song+is+this" target="_blank" rel="noopener" id="f-google">Google song search</a><span class="muted small">In the Google app: tap the mic, then "Search a song". Google knows many YouTube uploads that Shazam misses.</span></li>
+        <li><form class="row" data-form="where"><input name="where" id="where-input" placeholder="Who is playing, or which party?" value="${esc(ui.where || '')}" autocomplete="off"><button class="ghost">Search sets</button></form></li>
+        ${w ? `<li><a id="f-1001" href="https://www.1001tracklists.com/search/result.php?main_search=${w}&search_selection=9" target="_blank" rel="noopener">1001Tracklists: tracklists of ${esc(ui.where)}</a></li>
+        <li><a id="f-sc" href="https://soundcloud.com/search/sets?q=${w}" target="_blank" rel="noopener">SoundCloud: sets of ${esc(ui.where)}</a><span class="muted small">Check the timestamped comments for "ID?" answers.</span></li>
+        <li><a id="f-mc" href="https://www.mixcloud.com/search/?mixcloud_type=cloudcast&q=${w}" target="_blank" rel="noopener">Mixcloud: sets of ${esc(ui.where)}</a></li>` : ''}
+        <li><button class="ghost" data-act="share-clip" id="share-clip">Share my clip to ask "ID?"</button><span class="muted small">WhatsApp, Reddit r/IdentifyThisTrack, or the DJ's comments.</span></li>
+      </ul></div>`;
+  };
+  if (r && r.error) res = `<div class="card warn" id="result">${esc(r.error)}${r.notFound && r.clip ? finders() : ''}</div>`;
   else if (r) {
     const plays = wherePlayed(state.sets, r.track);
+    const l = searchLinks(r.track);
     res = `<div class="card result" id="result">
-      <div class="eyebrow">Match, ${Math.round(r.confidence * 100)}% sure</div>
+      <div class="eyebrow">${r.labelled ? 'Learned from your clip' : `Match${r.agreed ? ', 2 moments agree' : ''}${r.speed && r.speed !== 1 ? `, played ${r.speed > 1 ? '+' : ''}${((r.speed - 1) * 100).toFixed(1)}% speed` : ''}${r.how === 'talking filter' ? ', through the talking' : ''}`}</div>
       <div class="big" id="result-title">${esc(r.track.artist)} - ${esc(r.track.title)}</div>
-      <div class="muted" id="result-offset">Your clip starts ${formatTime(r.offsetSec)} into the track</div>
+      ${r.labelled ? '' : `<div class="muted" id="result-offset">Your clip starts ${formatTime(r.offsetSec)} into the track</div>`}
       ${plays.length ? `<div class="muted small">Played in: ${plays.map((p) => esc(p.set.title) + (p.t != null ? ' @' + formatTime(p.t) : '')).join(', ')}</div>` : ''}
-      <div class="row"><button data-act="save-result">Save to crate</button></div></div>`;
+      <div class="row"><button data-act="save-result">Save to crate</button><a class="btn ghost" id="open-sc" href="${l.soundcloud}" target="_blank" rel="noopener">Open on SoundCloud</a></div>
+      <div class="muted small">Want it in Beats by Gurbie? Add it yourself on SoundCloud. 54VoMusic never adds anything to your playlist.</div></div>`;
   }
   const rec = ui.recording;
   return `
   <section>
-    <button class="listen ${ui.listening ? 'on' : ''}" data-act="listen" ${ui.listening ? 'disabled' : ''}>
+    <button class="listen ${ui.listening ? 'on' : ''}" data-act="listen">
       <span class="ring"></span><span id="listen-status">${ui.listening ? esc(ui.status) : 'Tap to ID'}</span></button>
     <div class="row center">
       <label class="btn ghost">Identify a recording<input type="file" accept="audio/*" id="id-file" hidden></label>
       <button class="ghost ${rec ? 'danger' : ''}" data-act="record">${rec ? 'Stop and save set' : 'Record a set'}</button>
     </div>
-    ${rec ? `<div class="muted center" id="rec-status">Recording...</div>` : ''}
+    ${rec ? `<div class="muted center" id="rec-status">Recording...</div>
+      <div class="center"><button class="ghost" data-act="rec-label" id="rec-label-btn">${ui.recLabel ? 'Cancel' : 'I know what is playing'}</button></div>
+      ${ui.recLabel ? `<form class="row" data-form="rec-label" id="rec-label-form"><input name="artist" id="rl-artist" placeholder="Artist" autocomplete="off"><input name="title" id="rl-title" placeholder="Title" autocomplete="off"><button>Add now</button></form>` : ''}` : ''}
     ${res}
   </section>
   ${remote.key ? `<section class="card"><h2>Your DJ library <span class="pill" id="remote-count">${remote.index ? remote.songs.toLocaleString() + ' songs' : '...'}</span></h2>
@@ -281,6 +342,8 @@ function viewSet(s) {
   <section class="card">
     <div class="eyebrow">${esc(s.dj)}</div>
     <div class="big" id="set-heading">${esc(s.title)}</div>
+    ${s.note ? `<div class="muted small" id="set-note">${esc(s.note)}</div>` : ''}
+    ${(s.ids || []).length ? `<div class="small" id="set-ids"><b>From the comments:</b><ul class="list">${s.ids.map((c) => `<li>${c.at ? esc(c.at) + ' ' : ''}${c.kind === 'named' ? esc(c.text) : '<i>ID asked</i>: ' + esc(c.text)}</li>`).join('')}</ul></div>` : ''}
     <div class="row">
       ${s.url ? `<a class="btn ghost" href="${esc(s.url)}" target="_blank" rel="noopener">Open ${esc(s.source)}</a>` : ''}
       ${s.dj && s.dj !== 'Unknown' ? `<button class="ghost" data-act="${following ? 'unfollow' : 'follow'}" data-dj="${esc(s.dj)}" id="follow-btn">${following ? 'Following' : 'Follow ' + esc(s.dj)}</button>` : ''}
@@ -401,6 +464,8 @@ document.addEventListener('click', async (e) => {
   const act = el.dataset.act, id = el.dataset.id, i = el.dataset.i != null ? +el.dataset.i : null;
   switch (act) {
     case 'listen': return listen();
+    case 'share-clip': return shareClip();
+    case 'rec-label': ui.recLabel = !ui.recLabel; render(); return;
     case 'record': return toggleRecordSet();
     case 'save-result': if (ui.result?.track) toast(addToCrate(state, ui.result.track, 'ID') ? 'Saved to crate' : 'Already in your crate'); save(); return;
     case 'lib-del': return removeLibTrack(id);
@@ -448,16 +513,41 @@ document.addEventListener('submit', (e) => {
   const d = Object.fromEntries(new FormData(f));
   switch (f.dataset.form) {
     case 'ask': ui.answer = answer(d.q || '', state.sets, state.crate); render(); return;
+    case 'label': {
+      const r = ui.result; if (!r || !r.clip || !(d.title || '').trim()) { toast('Type at least the title'); return; }
+      labelClip(r.clip, r.rate, (d.artist || '').trim(), d.title.trim()).then((meta) => {
+        addToCrate(state, { artist: meta.artist, title: meta.title }, 'Labelled by you'); save();
+        ui.result = { track: meta, score: 0, second: 0, offsetSec: 0, confidence: 1, labelled: true }; render();
+        toast('Learned. Next time it knows this one');
+      });
+      return;
+    }
+    case 'rec-label': {
+      const rec = ui.recording; if (!rec || !(d.title || '').trim()) { toast('Type at least the title'); return; }
+      const at = rec.cap.seconds();
+      labelClip(rec.cap.lastSamples(WINDOW), rec.cap.rate, (d.artist || '').trim(), d.title.trim()).then((meta) => {
+        rec.matches.push({ atSec: at, track: meta, offsetSec: 0, labelled: true });
+        ui.recLabel = false; render(); toast(`Added at ${formatTime(at)} and learned`);
+      });
+      return;
+    }
+    case 'where': ui.where = (d.where || '').trim(); render(); return;
     case 'add-set': {
       const info = d.url ? parseSetUrl(d.url) : null;
       if (d.url && !info) { toast('That link is not YouTube, SoundCloud or Mixcloud'); return; }
-      const tracks = parseTracklist(d.tracks);
+      let tracks = parseTracklist(d.tracks);
       if (!d.title && !info && !tracks.length) { toast('Add a link, a title or a tracklist'); return; }
-      const g = guessFromUrl(info);
-      const set = { id: uid(), title: d.title || g.title || 'Untitled set', dj: d.dj || g.dj || 'Unknown', url: info ? info.url : '', source: info ? info.source : '', tracks, added: Date.now() };
-      state.sets.unshift(set); save();
-      f.reset(); ['set-url', 'set-dj', 'set-title', 'set-tracks'].forEach((x) => { const el = document.getElementById(x); if (el) el.value = ''; });
-      ui.openSet = set.id; ui.addOpen = false; render(); toast('Set saved');
+      const finish = (got) => {
+        const g = guessFromUrl(info);
+        if (got && !tracks.length) tracks = got.tracks;
+        const set = { id: uid(), title: d.title || got?.title || g.title || 'Untitled set', dj: d.dj || got?.dj || g.dj || 'Unknown', url: info ? info.url : '', source: info ? info.source : '', tracks, ids: got?.ids || [], note: got ? `${got.note}${got.uploader && got.uploader !== got.dj ? `, uploaded by ${got.uploader}` : ''}` : '', added: Date.now() };
+        state.sets.unshift(set); save();
+        f.reset(); ['set-url', 'set-dj', 'set-title', 'set-tracks'].forEach((x) => { const el = document.getElementById(x); if (el) el.value = ''; });
+        ui.openSet = set.id; ui.addOpen = false; render();
+        toast(tracks.length ? `Set saved with ${tracks.length} tracks` : 'Set saved. No tracklist found online: paste it or record the set');
+      };
+      if (info && !tracks.length) { toast('Getting the tracklist...'); fetchSetInfo(info.url).then(finish, (e) => { finish(null); toast(e.message); }); }
+      else finish(null);
       return;
     }
     case 'jump': {
@@ -486,7 +576,7 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'lib-import' && t.files[0]) return importIndex(t.files[0]);
   if (t.id === 'id-file' && t.files[0]) {
     ui.result = null; ui.listening = true; ui.status = 'Analysing...'; render();
-    try { const { samples, rate } = await decodeFile(t.files[0]); ui.result = identify(samples, rate); }
+    try { const { samples, rate } = await decodeFile(t.files[0]); ui.result = await identifyFile(samples, rate); }
     catch { ui.result = { error: 'Could not read that audio file.' }; }
     ui.listening = false; render(); return;
   }

@@ -109,9 +109,66 @@ export function spectrogram(samples) {
   return frames;
 }
 
+// Talking filter. House and most dance music repeats every bar; talking does not.
+// Find the repeat length, then for each spot take the median of the same spot in every repeat.
+// Keep only what repeats (the music), so voices drop out before the peaks are picked.
+export function repeatPeriod(spec, { maxLag = 100 } = {}) {
+  const T = spec.length; if (T < 60) return 0;
+  const { fMin, fMax } = FP;
+  const mean = new Float32Array(fMax + 1);
+  for (const r of spec) for (let f = fMin; f <= fMax; f++) mean[f] += r[f] / T;
+  const top = Math.min(maxLag + 2, Math.floor(T / 2));
+  const acf = new Float32Array(top + 1);
+  for (let L = 5; L <= top; L++) {
+    let s = 0, c = 0;
+    for (let t = 0; t + L < T; t++) { const a = spec[t], b = spec[t + L]; for (let f = fMin; f <= fMax; f += 2) s += (a[f] - mean[f]) * (b[f] - mean[f]); c++; }
+    acf[L] = s / c;
+  }
+    const refine = (L) => { const a = acf[L - 1], b = acf[L], c = acf[L + 1], d = a - 2 * b + c; return d < 0 ? L + 0.5 * (a - c) / d : L; };
+  // the shortest strong repeat (often 2 beats or a bar); speech has no strong repeat
+  let mx = 0; for (let L = 12; L < top; L++) mx = Math.max(mx, acf[L]);
+  if (mx <= 0) return 0;
+  for (let L = 12; L < top; L++) if (acf[L] >= 0.6 * mx && acf[L] >= acf[L - 1] && acf[L] >= acf[L + 1]) return refine(L);
+  return 0;
+}
+// Voices sit mostly between ~250 and ~2500 Hz. Turn that band down so beats (kick, bass, hats) win.
+export function voiceBandDown(spec, { lo = 23, hi = 232, cut = 1.2 } = {}) {
+  return spec.map((r) => { const o = Float32Array.from(r); for (let f = lo; f <= hi; f++) o[f] -= cut; return o; });
+}
+// Keep the `k` strongest peaks of each ~1 s block (the ones most likely to survive a noisy room).
+export function strongest(peaks, k) {
+  const byBlock = new Map();
+  for (const p of peaks) { const b = Math.floor(p.t / FP.block); (byBlock.get(b) || byBlock.set(b, []).get(b)).push(p); }
+  const out = [];
+  for (const list of byBlock.values()) out.push(...list.sort((a, b) => b.v - a.v).slice(0, k));
+  return out.sort((a, b) => a.t - b.t || a.f - b.f);
+}
+export function talkFilter(spec) {
+  const L = repeatPeriod(spec);
+  const T = spec.length;
+  if (!L) return spec;
+  const { fMin, fMax } = FP;
+  const out = [];
+  const vals = [];
+  for (let t = 0; t < T; t++) {
+    const idx = [];
+    for (let k = -Math.floor(t / L); ; k++) { const u = Math.round(t + k * L); if (u >= T) break; if (u >= 0) idx.push(u); }
+    const row = new Float32Array(fMax + 1);
+    if (idx.length < 3) { out.push(spec[t]); continue; }
+    for (let f = fMin; f <= fMax; f++) {
+      vals.length = 0; for (const u of idx) vals.push(spec[u][f]);
+      vals.sort((x, y) => x - y);
+      const med = vals[vals.length >> 1];
+      row[f] = Math.min(spec[t][f], med + 0.2);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
 // Constellation peaks: [{t, f, v}]
-export function findPeaks(spec) {
-  const { fMin, fMax, nbF, nbT, perBlock, block } = FP;
+export function findPeaks(spec, { perBlock = FP.perBlock } = {}) {
+  const { fMin, fMax, nbF, nbT, block } = FP;
   const T = spec.length;
   const peaks = [];
   for (let b = 0; b < T; b += block) {
@@ -149,8 +206,8 @@ export function findPeaks(spec) {
   return peaks;
 }
 
-export function hashPeaks(peaks) {
-  const { fanout, dtMax, dfMax } = FP;
+export function hashPeaks(peaks, { fanout = FP.fanout } = {}) {
+  const { dtMax, dfMax } = FP;
   const hashes = [], times = [];
   for (let i = 0; i < peaks.length; i++) {
     const a = peaks[i];
@@ -167,6 +224,66 @@ export function hashPeaks(peaks) {
     }
   }
   return { hashes: Uint32Array.from(hashes), times: Uint32Array.from(times) };
+}
+
+// Peaks only (used to try many speeds without redoing the spectrogram)
+export function fingerprintPeaks(samples, rate, opts = QUERY) {
+  const s = resample(samples, rate);
+  let peak = 0;
+  for (let i = 0; i < s.length; i++) peak = Math.max(peak, Math.abs(s[i]));
+  if (peak > 0) for (let i = 0; i < s.length; i++) s[i] /= peak;
+  const spec = spectrogram(s);
+  if (opts.talk === 'band') return findPeaks(voiceBandDown(spec), opts);
+  return findPeaks(opts.talk ? talkFilter(spec) : spec, opts);
+}
+
+// A clip from a phone mic loses some of the song's strongest points to echo and noise, so the clip
+// keeps more points and pairs each with more neighbours than the library does. Then the library's
+// pairs are still found among them.
+export const QUERY = { perBlock: 48, fanout: 16 };
+
+// Undo a speed change: audio played `fScale` times higher and `1/tScale` times faster.
+export function hashPeaksScaled(peaks, fScale, tScale, { fanout = QUERY.fanout } = {}) {
+  const { dtMax, dfMax, fMax } = FP;
+  const hashes = [], times = [];
+  const P = peaks.map((p) => ({ t: p.t * tScale, f: Math.round(p.f / fScale) })).filter((p) => p.f > 0 && p.f <= fMax + 40);
+  for (let i = 0; i < P.length; i++) {
+    const a = P[i];
+    let made = 0;
+    for (let j = i + 1; j < P.length && made < fanout; j++) {
+      const b = P[j];
+      const dt = Math.round(b.t) - Math.round(a.t);
+      if (b.t - a.t < 0.5) continue;
+      if (dt < 1) continue;
+      if (dt > dtMax) break;
+      if (Math.abs(b.f - a.f) > dfMax) continue;
+      hashes.push(((a.f & 511) << 15) | ((b.f & 511) << 6) | (dt & 63));
+      times.push(Math.round(a.t));
+      made++;
+    }
+  }
+  return { hashes: Uint32Array.from(hashes), times: Uint32Array.from(times) };
+}
+
+// Speeds to try. DJs move the pitch fader: either the whole song gets faster and higher (no key lock),
+// or only faster (key lock). Normal speed first.
+export function speedPlan({ range = 0.08, pitchStep = 0.004, timeStep = 0.01 } = {}) {
+  const plan = [{ f: 1, t: 1 }];
+  for (let k = 1; k * pitchStep <= range + 1e-9; k++) for (const s of [1 + k * pitchStep, 1 - k * pitchStep]) plan.push({ f: s, t: s });
+  for (let k = 1; k * timeStep <= range + 1e-9; k++) for (const s of [1 + k * timeStep, 1 - k * timeStep]) plan.push({ f: 1, t: s });
+  return plan;
+}
+
+// Try every speed, keep the strongest sure match. Off-speed matches must be a bit stronger,
+// because trying many speeds gives more chances for a lucky wrong match.
+export function matchAnySpeed(match, peaks, { plan = speedPlan(), offSpeedBoost = 1.5, keep = 1 } = {}) {
+  let best = null;
+  for (const sp of plan) {
+    const fp = hashPeaksScaled(peaks, sp.f, sp.t);
+    const m = match(fp, sp.f === 1 && sp.t === 1 ? {} : { boost: offSpeedBoost });
+    if (m && (!best || m.score > best.score)) best = { ...m, speed: sp.t, keyLock: sp.f === 1 && sp.t !== 1 };
+  }
+  return best;
 }
 
 // Full pipeline: raw mono samples at `rate` -> {hashes, times, duration}
@@ -224,7 +341,7 @@ export class FingerprintIndex {
   // to beat the next song clearly (3x), unless the score is so high (>= 80) that 1.5x is enough.
   // Unknown clips never scored above 45 or beat the next song by more than 2.5x.
   // With a thinned library (keep > 1) scores shrink by the same factor, so the score limits do too.
-  match(fp, { minScore = 36 / this.keep, ratio = 3, strongScore = 80 / this.keep, strongRatio = 2 } = {}) {
+  match(fp, { boost = 1, minScore = 36 * boost / this.keep, ratio = 3, strongScore = 80 * boost / this.keep, strongRatio = 2, exclude = null } = {}) {
     const counts = new Map();
     const { hashes, times } = fp;
     for (let i = 0; i < hashes.length; i++) {
@@ -232,7 +349,7 @@ export class FingerprintIndex {
       if (!list) continue;
       for (const packed of list) {
         const idx = Math.floor(packed / 1048576);
-        if (!this.tracks[idx]) continue;
+        if (!this.tracks[idx] || (exclude && this.tracks[idx].id === exclude)) continue;
         const delta = (packed % 1048576) - times[i];
         const key = idx * 4194304 + (delta + 2097152);
         counts.set(key, (counts.get(key) || 0) + 1);

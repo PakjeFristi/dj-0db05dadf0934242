@@ -71,15 +71,33 @@ export class PackIndex {
   }
   get size() { return this.tracks.length; }
   lower(h) { let lo = 0, hi = this.H.length; while (lo < hi) { const m = (lo + hi) >>> 1; if (this.H[m] < h) lo = m + 1; else hi = m; } return lo; }
-  match(fp, { minScore = 36 / this.keep, ratio = 3, strongScore = 80 / this.keep, strongRatio = 2 } = {}) {
-    const counts = new Map();
+  match(fp, { boost = 1, minScore = 36 * boost / this.keep, ratio = 3, strongScore = 80 * boost / this.keep, strongRatio = 2 } = {}) {
+    // Fast two steps: 1) count hits per song, 2) build the time-offset votes only for the top songs.
     const { hashes, times } = fp;
+    const ranges = [];
+    const per = this.perSong ||= new Uint32Array(this.tracks.length);
+    per.fill(0);
     for (let i = 0; i < hashes.length; i++) {
       const h = hashes[i];
       if (!kept(h, this.keep)) continue;
-      for (let j = this.lower(h); j < this.H.length && this.H[j] === h; j++) {
-        const v = this.P[j], idx = v >>> TIME_BITS, t = v & TIME_MASK;
-        const key = idx * 4194304 + (t - times[i] + 2097152);
+      const lo = this.lower(h);
+      let hi = lo; while (hi < this.H.length && this.H[hi] === h) hi++;
+      if (hi === lo) continue;
+      ranges.push(lo, hi, times[i]);
+      for (let j = lo; j < hi; j++) per[this.P[j] >>> TIME_BITS]++;
+    }
+    const top = new Uint8Array(this.tracks.length);
+    if (ranges.length) {
+      const order = [...per.keys()].filter((i) => per[i] > 0).sort((a, b) => per[b] - per[a]).slice(0, 60);
+      for (const i of order) top[i] = 1;
+    }
+    const counts = new Map();
+    for (let r = 0; r < ranges.length; r += 3) {
+      const t0 = ranges[r + 2];
+      for (let j = ranges[r]; j < ranges[r + 1]; j++) {
+        const v = this.P[j], idx = v >>> TIME_BITS;
+        if (!top[idx]) continue;
+        const key = idx * 4194304 + ((v & TIME_MASK) - t0 + 2097152);
         counts.set(key, (counts.get(key) || 0) + 1);
       }
     }

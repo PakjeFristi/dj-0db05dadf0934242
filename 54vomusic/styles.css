@@ -61,3 +61,7 @@ details summary{list-style:none;cursor:pointer}details summary::-webkit-details-
 details summary h2{margin:0}details[open] summary h2{margin-bottom:10px}
 .switch{display:flex;gap:8px;align-items:center}.switch input{width:auto}
 label input[type=number]{margin-top:4px}
+.finders{margin-top:10px}.finders h3{font-size:14px;margin:14px 0 6px}
+.finders .list.links{display:block}.finders .list.links li{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.finders .list.links a{color:var(--accent,#7cf);font-weight:600}
+#label-form input,#rec-label-form input,#where-input{min-width:0;flex:1}
