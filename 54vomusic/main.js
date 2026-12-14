@@ -546,7 +546,8 @@ document.addEventListener('submit', (e) => {
       const finish = (got) => {
         const g = guessFromUrl(info);
         if (got && !tracks.length) tracks = got.tracks;
-        const set = { id: uid(), title: d.title || got?.title || g.title || 'Untitled set', dj: d.dj || got?.dj || g.dj || 'Unknown', url: info ? info.url : '', source: info ? info.source : '', tracks, ids: got?.ids || [], note: got ? `${got.note}${got.uploader && got.uploader !== got.dj ? `, uploaded by ${got.uploader}` : ''}` : '', added: Date.now() };
+        const typed = (v, guess) => v && v !== guess ? v : ''; // a value filled in from the link slug is only a guess
+        const set = { id: uid(), title: typed(d.title, g.title) || got?.title || g.title || 'Untitled set', dj: typed(d.dj, g.dj) || got?.dj || g.dj || 'Unknown', url: info ? info.url : '', source: info ? info.source : '', tracks, ids: got?.ids || [], note: got ? `${got.note}${got.uploader && got.uploader !== got.dj ? `, uploaded by ${got.uploader}` : ''}` : '', added: Date.now() };
         state.sets.unshift(set); save();
         f.reset(); ['set-url', 'set-dj', 'set-title', 'set-tracks'].forEach((x) => { const el = document.getElementById(x); if (el) el.value = ''; });
         ui.openSet = set.id; ui.addOpen = false; render();

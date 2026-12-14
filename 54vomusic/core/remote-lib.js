@@ -38,7 +38,7 @@ export async function loadRemoteLibrary({ key, base = 'library/', db, onProgress
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value); got += value.length;
-      onProgress(`Downloading your library ${Math.min(99, Math.round((100 * got) / manifest.bytes))}%`);
+      onProgress(`Downloading your library ${Math.min(99, Math.round((100 * got) / manifest.bytes))}% of ${Math.round(manifest.bytes / 1e6)} MB (only the first time, best on Wi-Fi)`);
     }
   }
   const enc = new Uint8Array(got);

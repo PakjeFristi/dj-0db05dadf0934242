@@ -16,7 +16,8 @@ export async function identifyClip(matchers, samples, rate, { speeds = true, onS
     for (const m of matchers) { const r = m(fp, { ...loose, ...opts }); if (r && (!b || r.score > b.score)) b = r; }
     return b;
   };
-  const need = (r) => r.speed === 1 ? rules.sure : rules.sureOffSpeed + (r.how === 'talking filter' ? 0.5 : 0);
+  // the talking filter makes its own repeats, so its answers must be clearer (it caused wrong matches at 2.5)
+  const need = (r) => r.how === 'talking filter' ? rules.sureOffSpeed + 0.5 : r.speed === 1 ? rules.sure : rules.sureOffSpeed;
   const mark = (r) => r && { ...r, sure: r.score >= need(r) * Math.max(1, r.second) };
   const views = [{ name: 'normal', talk: false, boost: 1 }, { name: 'talking filter', talk: true, boost: 1.25 }];
   const peaks = {};
@@ -48,7 +49,7 @@ export class Agreement {
   add(r, atSec) {
     if (!r) return null;
     if (r.sure) return r;
-    if (r.score < this.ratio * Math.max(1, r.second)) return null;
+    if (r.score < this.ratio * Math.max(1, r.second) || r.how === 'talking filter') return null; // talking-filter answers never count as agreeing moments
     for (const p of this.seen) {
       if (p.r.track.id !== r.track.id || atSec - p.at < 2 || Math.abs((p.r.speed || 1) - (r.speed || 1)) > 0.01) continue;
       const expect = (atSec - p.at) * (r.speed || 1);
