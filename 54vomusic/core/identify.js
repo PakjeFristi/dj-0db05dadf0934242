@@ -6,7 +6,9 @@ import { fingerprintPeaks, hashPeaksScaled, speedPlan, QUERY } from './fingerpri
 const pause = () => new Promise((r) => setTimeout(r, 0));
 // sure: clearly ahead at normal speed; sureOffSpeed: trying many speeds gives more lucky matches, so ask more;
 // agree: how far ahead each of two agreeing moments must be.
-export const RULES = { loose: 1.6, sure: 2.5, sureOffSpeed: 3, agree: 2, range: 0.06 };
+// Only a normal-speed, unfiltered answer can be sure on its own. Answers found at another speed or through
+// the talking filter must be confirmed by a second moment (tests showed all false matches came from those).
+export const RULES = { loose: 1.6, sure: 3, agree: 2, agreeFiltered: 2.5, range: 0.06 };
 
 // matchers: list of (fp, opts) => match|null
 export async function identifyClip(matchers, samples, rate, { speeds = true, onStep, rules = RULES } = {}) {
@@ -16,9 +18,7 @@ export async function identifyClip(matchers, samples, rate, { speeds = true, onS
     for (const m of matchers) { const r = m(fp, { ...loose, ...opts }); if (r && (!b || r.score > b.score)) b = r; }
     return b;
   };
-  // the talking filter makes its own repeats, so its answers must be clearer (it caused wrong matches at 2.5)
-  const need = (r) => r.how === 'talking filter' ? rules.sureOffSpeed + 0.5 : r.speed === 1 ? rules.sure : rules.sureOffSpeed;
-  const mark = (r) => r && { ...r, sure: r.score >= need(r) * Math.max(1, r.second) };
+  const mark = (r) => r && { ...r, sure: r.speed === 1 && r.how === 'normal' && r.score >= rules.sure * Math.max(1, r.second) };
   const views = [{ name: 'normal', talk: false, boost: 1 }, { name: 'talking filter', talk: true, boost: 1.25 }];
   const peaks = {};
   let found = null;
@@ -45,11 +45,11 @@ const withHow = (r, how, speed, keyLock) => r && { ...r, how, speed, keyLock };
 // Keep listening: a candidate becomes sure when it was already sure, or when an earlier moment
 // named the same song at a position that fits the time that passed.
 export class Agreement {
-  constructor({ tolerance = 1.5, ratio = RULES.agree } = {}) { this.seen = []; this.tolerance = tolerance; this.ratio = ratio; }
+  constructor({ tolerance = 1.5, ratio = RULES.agree, ratioFiltered = RULES.agreeFiltered } = {}) { this.seen = []; this.tolerance = tolerance; this.ratio = ratio; this.ratioFiltered = ratioFiltered; }
   add(r, atSec) {
     if (!r) return null;
     if (r.sure) return r;
-    if (r.score < this.ratio * Math.max(1, r.second) || r.how === 'talking filter') return null; // talking-filter answers never count as agreeing moments
+    if (r.score < (r.how === 'talking filter' ? this.ratioFiltered : this.ratio) * Math.max(1, r.second)) return null;
     for (const p of this.seen) {
       if (p.r.track.id !== r.track.id || atSec - p.at < 2 || Math.abs((p.r.speed || 1) - (r.speed || 1)) > 0.01) continue;
       const expect = (atSec - p.at) * (r.speed || 1);
@@ -69,7 +69,8 @@ export async function listenAndMatch(matchers, getLast, rate, { looks = LOOKS, w
   let last = null;
   for (const at of looks) {
     if ((await wait(at)) === false) break;
-    const r = await identifyClip(matchers, getLast(Math.min(at, WINDOW)), rate, { speeds: at >= 9 });
+    // other speeds cost the most time: try them every 6 s (9, 15, 21), enough for two agreeing moments
+    const r = await identifyClip(matchers, getLast(Math.min(at, WINDOW)), rate, { speeds: at >= 9 && (at - 9) % 6 === 0 });
     if (r) last = r;
     const sure = agree.add(r, at);
     onLook && onLook(at, r, sure);

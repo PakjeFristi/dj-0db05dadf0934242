@@ -5,19 +5,27 @@ import { uid } from './store.js';
 
 export function bookmarkletCode(appUrl) {
   const js = `(function(){
+/* SoundCloud has two page styles: the classic page, and a newer one drawn inside a same-site frame */
+var fr=[].slice.call(document.querySelectorAll('iframe')).map(function(f){try{return f.contentDocument&&f}catch(e){return null}}).filter(function(f){return f&&f.contentDocument.body&&f.contentDocument.body.innerText.length>200})[0];
+var D=fr?fr.contentDocument:document,W=fr?fr.contentWindow:window;
+var read=function(){var out=[];
+[].slice.call(D.querySelectorAll('.commentItem')).forEach(function(e){var g=function(c){var x=e.querySelector('.commentItem__'+c);return x?x.innerText.trim():''};out.push({comment:(g('timestampLink')?g('timestampLink')+' ':'')+g('body'),user:{name:g('usernameLink')}})});
+if(!out.length)[].slice.call(D.querySelectorAll('li')).forEach(function(li){var t=(li.innerText||'').replace(/\\s+/g,' ').trim();var m=t.match(/^(.*?) at · ((?:\\d+:)?\\d+:\\d{2}) · [^·]*? ago (.*?)(?: Reply)?$/);if(m)out.push({comment:m[2]+' '+m[3],user:{name:m[1]}})});
+return out};
 var go=function(){try{
 var h=(window.__sc_hydration||[]).find(function(x){return x.hydratable==='sound'});var s=h&&h.data||{};
 var q=function(sel){return document.querySelector(sel)};
 var title=s.title||(q('meta[property="og:title"]')||{}).content||document.title;
 var user=(s.user&&s.user.username)||'';
-var desc=s.description||((q('.truncatedAudioInfo__content,.sc-type-small.truncatedUserDescription')||{}).innerText)||'';
-var cs=[].slice.call(document.querySelectorAll('.commentItem')).slice(0,400).map(function(e){var g=function(c){var x=e.querySelector('.commentItem__'+c);return x?x.innerText.trim():''};return {comment:(g('timestampLink')?g('timestampLink')+' ':'')+g('body'),user:{name:g('usernameLink')}}});
+var desc=s.description||((q('.truncatedAudioInfo__content')||{}).innerText)||'';
+var cs=read().slice(0,400);
 var d={v:1,url:location.href.split('?')[0],title:title,user:user,desc:desc.slice(0,8000),comments:cs};
 var j=JSON.stringify(d);var b=btoa(unescape(encodeURIComponent(j))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
 var u=${JSON.stringify(appUrl)}+'#import='+b;var w=window.open(u,'_blank');if(!w)location.href=u;}catch(e){alert('54VoMusic: '+e.message)}};
-/* SoundCloud loads comments while you scroll: scroll down until no more arrive (max 15 s), then send */
-var n=-1,same=0,t0=Date.now(),y0=window.scrollY;var note=document.createElement('div');note.textContent='54VoMusic: reading comments...';note.style.cssText='position:fixed;top:10px;right:10px;z-index:99999;background:#111;color:#fff;padding:8px 12px;border-radius:8px;font:14px sans-serif';document.body.appendChild(note);
-var iv=setInterval(function(){var c=document.querySelectorAll('.commentItem').length;note.textContent='54VoMusic: reading comments... '+c;window.scrollTo(0,document.body.scrollHeight);if(c===n)same++;else{same=0;n=c}if(same>=4||Date.now()-t0>15000){clearInterval(iv);window.scrollTo(0,y0);note.remove();go()}},500);
+/* comments load while you scroll: scroll down until no more arrive (max 20 s), then send */
+var sc=function(){var el=D.scrollingElement||D.body;W.scrollTo(0,el.scrollHeight);[].slice.call(D.querySelectorAll('*')).forEach(function(x){if(x.scrollHeight>x.clientHeight+200&&/(auto|scroll)/.test(W.getComputedStyle(x).overflowY))x.scrollTop=x.scrollHeight})};
+var n=-1,same=0,t0=Date.now(),y0=W.scrollY;var note=document.createElement('div');note.textContent='54VoMusic: reading comments...';note.style.cssText='position:fixed;top:10px;right:10px;z-index:99999;background:#111;color:#fff;padding:8px 12px;border-radius:8px;font:14px sans-serif';document.body.appendChild(note);
+var iv=setInterval(function(){var c=read().length;note.textContent='54VoMusic: reading comments... '+c;sc();if(c===n)same++;else{same=0;n=c}if(same>=5||Date.now()-t0>20000){clearInterval(iv);W.scrollTo(0,y0);note.remove();go()}},600);
 })()`;
   return 'javascript:' + encodeURIComponent(js.replace(/\n/g, ''));
 }
