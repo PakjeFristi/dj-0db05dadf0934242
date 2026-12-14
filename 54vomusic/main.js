@@ -6,6 +6,7 @@ import * as libdb from './core/libdb.js';
 import { keyFromUrl, loadRemoteLibrary } from './core/remote-lib.js';
 import { identifyClip, listenAndMatch, Agreement, LOOKS, WINDOW } from './core/identify.js';
 import { fetchSetInfo } from './core/setinfo.js';
+import { bookmarkletCode, decodeImport, setFromPage } from './core/sc-button.js';
 
 const state = loadState(localStorage);
 const save = () => saveState(localStorage, state);
@@ -317,6 +318,11 @@ function viewSets() {
     ${ui.answer ? `<div class="answer" id="answer">${esc(ui.answer)}</div>` : ''}
   </section>
   ${fresh.length ? `<section class="card"><h2>New from DJs you follow</h2><ul class="list">${fresh.map((s) => `<li data-act="open-set" data-id="${s.id}"><b>${esc(s.dj)}</b>&nbsp;${esc(s.title)}</li>`).join('')}</ul></section>` : ''}
+  <details class="card" id="sc-button-card"><summary><h2>SoundCloud button</h2></summary>
+    <p class="muted small">On a computer: drag this button to your bookmarks bar. On a SoundCloud set page, click it: the tracklist and the "ID?" comments land here in Sets. It only reads the page you see. It never adds anything to your playlist.</p>
+    <p><a class="btn" id="sc-bookmarklet" href="${esc(bookmarkletCode(location.origin + location.pathname))}">Send to 54VoMusic</a></p>
+    <p class="muted small">Tip: scroll down on SoundCloud first so more comments are loaded. For songs in a set nobody named, the free AHA Music browser add-on can name what is playing in the tab.</p>
+  </details>
   <details class="card" ${ui.addOpen ?? !state.sets.length ? 'open' : ''} id="add-set">
     <summary><h2>Add a set</h2></summary>
     <form data-form="add-set" class="stack">
@@ -585,6 +591,16 @@ document.addEventListener('change', async (e) => {
     catch { toast('Not a 54VoMusic backup'); }
   }
 });
+
+// A set sent by the "Send to 54VoMusic" button on a SoundCloud page
+try {
+  const d = decodeImport(location.hash);
+  if (d) {
+    const set = setFromPage(d); state.sets.unshift(set); save();
+    ui.tab = 'sets'; ui.openSet = set.id; history.replaceState(null, '', location.pathname + location.search);
+    setTimeout(() => toast(`Set added: ${set.tracks.length} tracks, ${set.ids.length} ID comments`), 50);
+  }
+} catch (e) { console.warn('import failed', e); }
 
 window.__cueline = { state, index, ui, remote };
 state.lastVisit = Date.now(); save();
