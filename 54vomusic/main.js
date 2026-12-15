@@ -227,7 +227,8 @@ async function toggleRecordSet() {
         rec.busy = true;
         const win = Math.min(WINDOW, listenSec || WINDOW);
         (librarySize() ? identifyClip(matchers(), cap.lastSamples(win), cap.rate) : Promise.resolve(null)).then((r0) => {
-          const r = rec.agree.add(r0, s);
+          let r = rec.agree.add(r0, s);
+          for (const a of (r0 && r0.alts) || []) if (!r && a.track.id !== r0.track.id) r = rec.agree.add(a, s);
           // window started `win` ago, so the track began at (s - win - offset)
           rec.matches.push({ atSec: s, track: r ? r.track : null, offsetSec: r ? r.offsetSec + win : 0 });
           cap.trim(WINDOW + 2); rec.busy = false;

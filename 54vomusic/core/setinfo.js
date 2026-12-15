@@ -13,15 +13,19 @@ export function htmlToText(html) {
 export function tracksFromText(text) {
   const lines = htmlToText(text).split(/\r?\n/).map((l) => l.trim())
     .filter((l) => /\s[-–—]\s/.test(l) && l.length < 140 && !/https?:\/\//.test(l) && !/^(follow|tickets|booking|contact|instagram|facebook)/i.test(l));
-  return parseTracklist(lines.join('\n'));
+  // "Title (Extended Mix) - Artist" is written the other way round: the mix name belongs to the title
+  const mixy = /\((?:[^)]*\b(?:mix|remix|edit|dub|version|bootleg|rework|vip))\)/i;
+  return parseTracklist(lines.join('\n')).map((t) => t.artist && mixy.test(t.artist) && !mixy.test(t.title) ? { ...t, artist: t.title, title: t.artist } : t);
 }
 
 // "SWEELY | HÖR - Nov 14 / 2024" by "HÖR BERLIN" -> DJ "SWEELY". Channels upload sets of other DJs.
+// "HOUSE SET | ..." or "Deep House Mix - ..." names the kind of set, not the DJ
+const GENERIC = /^(?:(?:the|my|a|deep|tech|afro|melodic|progressive|minimal|house|techno|trance|disco|garage|dnb|live|dj|guest|summer|winter|club|radio|weekly|monthly|new|best|of|\d+)\s*)*(?:set|mix|mixtape|podcast|session|sessions|show|episode|ep\.?|vol\.?)?(?:\s*#?\d+)?$/i;
 export function djFromTitle(title, uploader) {
   const t = String(title || '').replace(/\s+by\s+[^|@]+$/i, '').trim();
   for (const sep of [' | ', ' @ ', ' at ', ' live at ', ' b2b ', ' - ', ' – ']) {
     const i = t.toLowerCase().indexOf(sep.toLowerCase());
-    if (i > 0) { const left = t.slice(0, i).trim(); if (left && left.length <= 40 && sep !== ' b2b ') return left; if (sep === ' b2b ') return t; }
+    if (i > 0) { const left = t.slice(0, i).trim(); if (GENERIC.test(left)) continue; if (left && left.length <= 40 && sep !== ' b2b ') return left; if (sep === ' b2b ') return t; }
   }
   return uploader || '';
 }
@@ -29,8 +33,12 @@ export function djFromTitle(title, uploader) {
 // Comments asking or telling an ID: "ID? @ 23:10", "what's the track at 1:02:30", "12:30 Artist - Title"
 export function idComments(comments) {
   const out = [];
+  const seen = new Set();
   for (const c of comments || []) {
-    const txt = htmlToText(c.comment || c.body || '');
+    const txt = htmlToText(c.comment || c.body || '').replace(/(^|\s)@[\w.-]+:?(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
+    const key = (c.user?.name || '') + '|' + txt;
+    if (!txt || seen.has(key)) continue;
+    seen.add(key);
     const tm = txt.match(/(?:^|\s|@)((?:\d{1,2}:)?\d{1,2}:\d{2})\b/);
     const named = tracksFromText(txt.replace(/^.*?((?:\d{1,2}:)?\d{1,2}:\d{2})\s*/, ''));
     if (named.length && named[0].artist) out.push({ kind: 'named', at: tm ? tm[1] : '', text: `${named[0].artist} - ${named[0].title}`, by: c.user?.name || '' });
