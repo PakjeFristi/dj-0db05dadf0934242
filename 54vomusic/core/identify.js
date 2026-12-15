@@ -94,6 +94,7 @@ export function hintPlan(r, range = RULES.range) {
 // Keeps listening up to 60 s when it is not sure yet (Gerben: right matters more than fast).
 export const LOOKS = Array.from({ length: 19 }, (_, i) => 6 + 3 * i); // 6, 9, ... 60
 export const WINDOW = 12;
+export const SURE_ALONE_UNTIL = 21;
 export async function listenAndMatch(matchers, getLast, rate, { looks = LOOKS, wait = async () => {}, onLook } = {}) {
   const agree = new Agreement();
   let last = null;
@@ -102,7 +103,9 @@ export async function listenAndMatch(matchers, getLast, rate, { looks = LOOKS, w
     if ((await wait(at)) === false) break;
     // other speeds cost the most time: try them every 6 s (9, 15, 21), enough for two agreeing moments
     const full = at >= 9 && (at - 9) % 6 === 0;
-    const r = await identifyClip(matchers, getLast(Math.min(at, WINDOW)), rate, { speeds: full, plan: full ? null : hints });
+    let r = await identifyClip(matchers, getLast(Math.min(at, WINDOW)), rate, { speeds: full, plan: full ? null : hints });
+    // after SURE_ALONE_UNTIL s every answer needs a second agreeing moment: with many looks one lucky hit gets likely
+    if (r && r.sure && at > SURE_ALONE_UNTIL) r = { ...r, sure: false };
     if (r) last = r;
     const h = hintPlan(((r && r.alts) || []).find((a) => a.speed !== 1 || a.keyLock));
     if (h.length) hints = h;
