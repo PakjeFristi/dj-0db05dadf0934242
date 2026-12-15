@@ -8,7 +8,7 @@ const pause = () => new Promise((r) => setTimeout(r, 0));
 // agree: how far ahead each of two agreeing moments must be.
 // Only a normal-speed, unfiltered answer can be sure on its own. Answers found at another speed or through
 // the talking filter must be confirmed by a second moment (tests showed all false matches came from those).
-export const RULES = { loose: 1.6, sure: 3, agree: 2, agreeFiltered: 2.5, agreeLoop: 2.5, range: 0.06 };
+export const RULES = { loose: 1.6, sure: 3, agree: 2.5, agreeFiltered: 2.5, range: 0.06 };
 
 // matchers: list of (fp, opts) => match|null
 export async function identifyClip(matchers, samples, rate, { speeds = true, plan: onlyPlan = null, onStep, rules = RULES } = {}) {
@@ -52,8 +52,8 @@ const withHow = (r, how, speed, keyLock) => r && { ...r, how, speed, keyLock };
 // Keep listening: a candidate becomes sure when it was already sure, or when an earlier moment
 // named the same song at a position that fits the time that passed.
 export class Agreement {
-  constructor({ tolerance = 1.5, ratio = RULES.agree, ratioFiltered = RULES.agreeFiltered, loopRatio = RULES.agreeLoop } = {}) {
-    this.seen = []; this.tolerance = tolerance; this.ratio = ratio; this.ratioFiltered = ratioFiltered; this.loopRatio = loopRatio;
+  constructor({ tolerance = 1.5, ratio = RULES.agree, ratioFiltered = RULES.agreeFiltered } = {}) {
+    this.seen = []; this.tolerance = tolerance; this.ratio = ratio; this.ratioFiltered = ratioFiltered;
   }
   // atSec: when this moment was heard; startSec: where the listened piece starts (the offset belongs to that)
   add(r, atSec, startSec = atSec) {
@@ -69,9 +69,6 @@ export class Agreement {
       if (p.r.track.id !== r.track.id && !sameSong(p.r.track, r.track)) continue;
       const expect = (startSec - p.start) * (r.speed || 1);
       if (Math.abs(r.offsetSec - p.r.offsetSec - expect) <= this.tolerance) return { ...r, sure: true, agreed: true };
-      // house loops repeat, so the position can land on another repeat of the same bars:
-      // then both moments must be clearly ahead on their own (not through the talking filter: it lets hub songs win)
-      if (r.how !== 'talking filter' && p.r.how !== 'talking filter' && Math.min(ratio, p.ratio) >= this.loopRatio) return { ...r, sure: true, agreed: true };
     }
     this.seen.push({ r, at: atSec, start: startSec, ratio });
     return null;
