@@ -91,7 +91,8 @@ export function hintPlan(r, range = RULES.range) {
   return out;
 }
 
-export const LOOKS = [6, 9, 12, 15, 18, 21];
+// Keeps listening up to 60 s when it is not sure yet (Gerben: right matters more than fast).
+export const LOOKS = Array.from({ length: 19 }, (_, i) => 6 + 3 * i); // 6, 9, ... 60
 export const WINDOW = 12;
 export async function listenAndMatch(matchers, getLast, rate, { looks = LOOKS, wait = async () => {}, onLook } = {}) {
   const agree = new Agreement();

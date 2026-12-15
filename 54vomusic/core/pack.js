@@ -77,6 +77,7 @@ export class PackIndex {
     const ranges = [];
     const per = this.perSong ||= new Uint32Array(this.tracks.length);
     per.fill(0);
+    const hid = this.hidden; // tests only: songs to treat as not in the library
     for (let i = 0; i < hashes.length; i++) {
       const h = hashes[i];
       if (!kept(h, this.keep)) continue;
@@ -85,6 +86,7 @@ export class PackIndex {
       if (hi === lo) continue;
       ranges.push(lo, hi, times[i]);
       for (let j = lo; j < hi; j++) per[this.P[j] >>> TIME_BITS]++;
+      if (hid) for (let j = lo; j < hi; j++) { const k = this.P[j] >>> TIME_BITS; if (hid[k]) per[k] = 0; }
     }
     const top = new Uint8Array(this.tracks.length);
     if (ranges.length) {

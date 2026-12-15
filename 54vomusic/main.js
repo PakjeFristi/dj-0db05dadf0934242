@@ -185,7 +185,7 @@ async function listen() {
   let cap;
   const max = LOOKS[LOOKS.length - 1];
   try {
-    cap = await startCapture((s) => { const el = $('#listen-status'); if (el) el.textContent = `Listening... ${Math.min(max, Math.floor(s))}s (tap to stop)`; });
+    cap = await startCapture((s) => { const el = $('#listen-status'); if (el) el.textContent = s < 21 ? `Listening... ${Math.floor(s)}s (tap to stop)` : `Not sure yet, still listening... ${Math.min(max, Math.floor(s))}s of ${max}s (tap to stop)`; });
     const r = await listenAndMatch(matchers(), (sec) => cap.lastSamples(sec), cap.rate, {
       wait: (at) => new Promise((res) => { const iv = setInterval(() => { if (!ui.listening) { clearInterval(iv); res(false); } else if (cap.seconds() >= at) { clearInterval(iv); res(true); } }, 100); }),
     });
