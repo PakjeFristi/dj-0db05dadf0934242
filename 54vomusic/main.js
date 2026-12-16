@@ -260,6 +260,7 @@ function viewId() {
       <div class="muted small">Teaches 54VoMusic this song from your clip, so it finds it next time. Only on this phone.</div>
       <h3>Find it elsewhere (free)</h3>
       <ul class="list links">
+        <li><a href="https://apps.apple.com/app/id1543739988" target="_blank" rel="noopener" id="f-beatport">Beatport Track ID</a><span class="muted small">Free in the Beatport app: open it, tap Track ID and hold your phone up. Built for club and DJ-set music, so it often knows niche house that Shazam misses.</span></li>
         <li><a href="https://www.google.com/search?q=what+song+is+this" target="_blank" rel="noopener" id="f-google">Google song search</a><span class="muted small">In the Google app: tap the mic, then "Search a song". Google knows many YouTube uploads that Shazam misses.</span></li>
         <li><form class="row" data-form="where"><input name="where" id="where-input" placeholder="Who is playing, or which party?" value="${esc(ui.where || '')}" autocomplete="off"><button class="ghost">Search sets</button></form></li>
         ${w ? `<li><a id="f-1001" href="https://www.1001tracklists.com/search/result.php?main_search=${w}&search_selection=9" target="_blank" rel="noopener">1001Tracklists: tracklists of ${esc(ui.where)}</a></li>
